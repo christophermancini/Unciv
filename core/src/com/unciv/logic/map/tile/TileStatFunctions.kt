@@ -34,23 +34,162 @@ class TileStatFunctions(val tile: Tile) {
 
     @Readonly
     fun getTileStats(city: City?, observingCiv: Civilization?): Stats = timeThis("getTileStats") {
-        val statsBreakdown = getTileStatsBreakdown(city, observingCiv)
+        val gameContext = GameContext(civInfo = observingCiv, city = city, tile = tile)
+        @LocalState val terrainStats = Stats()
+        var otherYieldsIgnored = false
 
-        val improvement = tile.getUnpillagedImprovement()
-        val road = tile.getUnpillagedRoad()
-
-        val percentageStats = getTilePercentageStats(observingCiv, city)
-        for ((cause, @LocalState stats) in statsBreakdown) {
-            val tileType = when (cause) {
-                improvement -> TilePercentageCategory.Improvement
-                road.name -> TilePercentageCategory.Road
-                else -> TilePercentageCategory.Terrain
+        // allTerrains iterates over base, natural wonder, then features
+        for (terrain in tile.allTerrains) {
+            if (terrain.hasUnique(UniqueType.NullifyYields, gameContext)) {
+                terrainStats.clear()
+                addSingleTerrainStats(terrain, gameContext, terrainStats)
+                otherYieldsIgnored = true
+                break
             }
-            for ((stat, value) in percentageStats[tileType]!!)
-                stats[stat] *= value.toPercent()
+            if (terrain.overrideStats) terrainStats.clear()
+            addSingleTerrainStats(terrain, gameContext, terrainStats)
         }
 
-        return statsBreakdown.toStats()
+        val improvement = if (otherYieldsIgnored) null else tile.getUnpillagedTileImprovement()
+        @LocalState val improvementStats = improvement?.cloneStats() ?: Stats.ZERO
+
+        val road = if (otherYieldsIgnored) null else tile.getUnpillagedRoadImprovement()
+        @LocalState val roadStats = road?.cloneStats() ?: Stats.ZERO
+
+        if (city != null) {
+            val addStats: (Unique) -> Unit = { unique: Unique ->
+                val tileType = unique.params[1]
+                if (improvement != null && improvement.matchesFilter(tileType, gameContext))
+                    improvementStats.add(unique.stats)
+                else if (tile.matchesFilter(tileType, observingCiv))
+                    terrainStats.add(unique.stats)
+                else if (road != null && road.matchesFilter(tileType, gameContext))
+                    roadStats.add(unique.stats)
+            }
+            city.forEachMatchingUnique(UniqueType.StatsFromTiles, gameContext) { unique: Unique ->
+                if (city.matchesFilter(unique.params[2])) addStats(unique)
+            }
+            city.forEachMatchingUnique(UniqueType.StatsFromObject, gameContext, addStats)
+            city.forEachMatchingUnique(UniqueType.StatsFromTilesWithout, gameContext) { unique: Unique ->
+                if (city.matchesFilter(unique.params[3]) && !tile.matchesFilter(unique.params[2]))
+                    addStats(unique)
+            }
+        }
+
+        if (tile.isAdjacentToRiver()) {
+            val river = riverTerrain
+            if (river == null)
+                terrainStats.gold += 1f  // Fallback for legacy mods
+            else
+                addSingleTerrainStats(river, gameContext, terrainStats)
+        }
+
+        var minimumStats = if (tile.isCityCenter()) Stats.DefaultCityCenterMinimum else Stats.ZERO
+        if (observingCiv != null) {
+            val resource = tile.tileResource
+            if (observingCiv.canSeeResource(resource)) terrainStats.add(resource)
+
+            if (improvement != null) {
+                addExtraImprovementStats(improvement, observingCiv, gameContext, improvementStats)
+                var foundEnsureMin = false
+                improvement.forEachMatchingUnique(UniqueType.EnsureMinimumStats, gameContext) { unique ->
+                    if (!foundEnsureMin) {
+                        minimumStats = unique.stats
+                        foundEnsureMin = true
+                    }
+                }
+            }
+
+            if (road != null)
+                addExtraImprovementStats(road, observingCiv, gameContext, roadStats)
+        }
+
+        if (minimumStats !== Stats.ZERO) {
+            for (stat in Stat.entries) {
+                val total = terrainStats[stat] + improvementStats[stat] + roadStats[stat]
+                if (total < minimumStats[stat])
+                    terrainStats[stat] += minimumStats[stat] - total
+            }
+        }
+
+        if (observingCiv != null && observingCiv.goldenAges.isGoldenAge()) {
+            val totalGold = terrainStats.gold + improvementStats.gold + roadStats.gold
+            if (totalGold != 0f) terrainStats.gold += 1f
+        }
+
+        // Apply percentage bonuses in-place without allocating EnumMap/Stats unless bonuses exist
+        val pctImprovement = tile.getUnpillagedTileImprovement()
+        val pctRoad = tile.getUnpillagedRoadImprovement()
+        @LocalState var terrainPct: Stats? = null
+        @LocalState var improvementPct: Stats? = null
+        @LocalState var roadPct: Stats? = null
+
+        val addPct: (String, Stat, Float) -> Unit = { filter, stat, amount ->
+            if (pctImprovement != null && pctImprovement.matchesFilter(filter, gameContext)) {
+                @LocalState val target = improvementPct ?: Stats()
+                improvementPct = target
+                target.add(stat, amount)
+            } else if (tile.matchesFilter(filter, observingCiv)) {
+                @LocalState val target = terrainPct ?: Stats()
+                terrainPct = target
+                target.add(stat, amount)
+            } else if (pctRoad != null && pctRoad.matchesFilter(filter, gameContext)) {
+                @LocalState val target = roadPct ?: Stats()
+                roadPct = target
+                target.add(stat, amount)
+            }
+        }
+
+        if (city != null) {
+            city.forEachMatchingUnique(UniqueType.StatPercentFromObject, gameContext) { unique: Unique ->
+                addPct(unique.params[2], Stat.valueOf(unique.params[1]), unique.params[0].toFloat())
+            }
+            city.forEachMatchingUnique(UniqueType.AllStatsPercentFromObject, gameContext) { unique: Unique ->
+                val amount = unique.params[0].toFloat()
+                val filter = unique.params[1]
+                for (stat in Stat.entries) addPct(filter, stat, amount)
+            }
+        } else if (observingCiv != null) {
+            observingCiv.forEachMatchingUnique(UniqueType.StatPercentFromObject, gameContext) { unique: Unique ->
+                addPct(unique.params[2], Stat.valueOf(unique.params[1]), unique.params[0].toFloat())
+            }
+            observingCiv.forEachMatchingUnique(UniqueType.AllStatsPercentFromObject, gameContext) { unique: Unique ->
+                val amount = unique.params[0].toFloat()
+                val filter = unique.params[1]
+                for (stat in Stat.entries) addPct(filter, stat, amount)
+            }
+        }
+
+        terrainPct?.let { applyPercentInPlace(terrainStats, it) }
+        if (improvement != null) {
+            improvementPct?.let { applyPercentInPlace(improvementStats, it) }
+            terrainStats.add(improvementStats)
+        }
+        if (road != null) {
+            roadPct?.let { applyPercentInPlace(roadStats, it) }
+            terrainStats.add(roadStats)
+        }
+
+        return terrainStats
+    }
+
+    @Readonly
+    private fun applyPercentInPlace(@LocalState target: Stats, percent: Stats) {
+        if (percent.production != 0f) target.production *= percent.production.toPercent()
+        if (percent.food != 0f) target.food *= percent.food.toPercent()
+        if (percent.gold != 0f) target.gold *= percent.gold.toPercent()
+        if (percent.science != 0f) target.science *= percent.science.toPercent()
+        if (percent.culture != 0f) target.culture *= percent.culture.toPercent()
+        if (percent.happiness != 0f) target.happiness *= percent.happiness.toPercent()
+        if (percent.faith != 0f) target.faith *= percent.faith.toPercent()
+    }
+
+    @Readonly
+    private fun addSingleTerrainStats(terrain: Terrain, gameContext: GameContext, @LocalState target: Stats) {
+        target.add(terrain)
+        terrain.forEachMatchingUnique(UniqueType.Stats, gameContext) { unique ->
+            target.add(unique.stats)
+        }
     }
 
     @Readonly
@@ -105,10 +244,10 @@ class TileStatFunctions(val tile: Tile) {
             if (observingCiv.canSeeResource(resource)) listOfStats.add(resource.name to resource)
 
             if (improvement != null)
-                improvementStats.add(getExtraImprovementStats(improvement, observingCiv, city))
+                addExtraImprovementStats(improvement, observingCiv, gameContext, improvementStats)
 
             if (road != null)
-                roadStats.add(getExtraImprovementStats(road, observingCiv, city))
+                addExtraImprovementStats(road, observingCiv, gameContext, roadStats)
 
             if (improvement != null) {
                 val ensureMinUnique = improvement
@@ -289,20 +428,18 @@ class TileStatFunctions(val tile: Tile) {
 
     // Also multiplies the stats by the percentage bonus for improvements (but not for tiles)
     @Readonly
-    private fun getExtraImprovementStats(
+    private fun addExtraImprovementStats(
         improvement: TileImprovement,
         observingCiv: Civilization,
-        city: City?
-    ): Stats = timeThis("TileStatFunctions.getExtraImprovementStats"){
-        val stats = Stats()
-
+        conditionalState: GameContext,
+        @LocalState stats: Stats
+    ) = timeThis("TileStatFunctions.getExtraImprovementStats") {
         val resource = tile.tileResource
         if (observingCiv.canSeeResource(resource) && resource.isImprovedBy(improvement.name)
                 && resource.improvementStats != null
         )
             stats.add(resource.improvementStats!!) // resource-specific improvement
 
-        val conditionalState = GameContext(civInfo = observingCiv, city = city, tile = tile)
         improvement.forEachMatchingUnique(UniqueType.Stats, conditionalState) { unique ->
             stats.add(unique.stats)
         }
@@ -313,7 +450,8 @@ class TileStatFunctions(val tile: Tile) {
                 it.matchesFilter(adjacent, observingCiv)
                         || it.getUnpillagedRoad().name == adjacent
             }
-            stats.add(unique.stats.times(numberOfBonuses.toFloat()))
+            if (numberOfBonuses > 0)
+                stats.add(unique.stats.times(numberOfBonuses.toFloat()))
         }
 
         improvement.forEachMatchingUnique(UniqueType.ImprovementStatsOnTile, conditionalState) { unique ->
@@ -323,8 +461,6 @@ class TileStatFunctions(val tile: Tile) {
             )
                 stats.add(unique.stats)
         }
-
-        return stats
     }
 
 }

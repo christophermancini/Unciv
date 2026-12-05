@@ -237,8 +237,55 @@ open class Stats(
         .coerceAtLeast(science).coerceAtLeast(culture)
         .coerceAtLeast(happiness).coerceAtLeast(faith)
 
-    /** Returns an iterator over the elements of this object, wrapped as [StatValuePair]s */
-    override fun iterator(): Iterator<StatValuePair> = asSequence().iterator()
+    /** Returns an iterator over the non-zero elements of this object, wrapped as [StatValuePair]s */
+    override fun iterator(): Iterator<StatValuePair> = NonZeroIterator(this)
+
+    private class NonZeroIterator(private val stats: Stats) : Iterator<StatValuePair> {
+        private var index = 0
+        private var nextPair: StatValuePair? = null
+
+        private fun advance() {
+            while (index < 7) {
+                val i = index++
+                val value = when (i) {
+                    0 -> stats.production
+                    1 -> stats.food
+                    2 -> stats.gold
+                    3 -> stats.science
+                    4 -> stats.culture
+                    5 -> stats.happiness
+                    else -> stats.faith
+                }
+                if (value != 0f) {
+                    val stat = when (i) {
+                        0 -> Stat.Production
+                        1 -> Stat.Food
+                        2 -> Stat.Gold
+                        3 -> Stat.Science
+                        4 -> Stat.Culture
+                        5 -> Stat.Happiness
+                        else -> Stat.Faith
+                    }
+                    nextPair = StatValuePair(stat, value)
+                    return
+                }
+            }
+        }
+
+        @Suppress("purity") // Lazy lookahead in hasNext() matches sequence{} semantics when Stats is mutated mid-iteration
+        override fun hasNext(): Boolean {
+            if (nextPair == null) advance()
+            return nextPair != null
+        }
+
+        @Suppress("purity") // Iterator.next() advances iterator cursor state
+        override fun next(): StatValuePair {
+            if (nextPair == null) advance()
+            val current = nextPair ?: throw NoSuchElementException()
+            nextPair = null
+            return current
+        }
+    }
 
 
     companion object {
