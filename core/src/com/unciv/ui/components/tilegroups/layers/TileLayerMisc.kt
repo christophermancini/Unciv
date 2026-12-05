@@ -49,8 +49,6 @@ class TileLayerYield(tileGroup: TileGroup, size: Float) : TileLayer(tileGroup, s
         if (yields == null) {
             yields = YieldGroup().apply {
                 isVisible = false
-                setOrigin(Align.center)
-                setScale(0.7f)
             }
             addOwnedActor(yields!!)
             // Rough initial Y; updateYieldIcon corrects it once height is known after setStats.
@@ -86,7 +84,6 @@ class TileLayerYield(tileGroup: TileGroup, size: Float) : TileLayer(tileGroup, s
                 setStats(tileGroup.tileView.getTileStats(viewingCiv, tileGroup.cityView))
             else
                 setStats(tileGroup.tileView.getTileStats(viewingCiv))
-            toFront()
             // Centre horizontally; recalculate Y now that height is known after setStats
             x = tileX + (tileGroup.width - width) / 2
             this.y = tileY + tileGroup.height * 0.25f - height / 2
@@ -139,6 +136,7 @@ class TileLayerResource(tileGroup: TileGroup, size: Float) : TileLayer(tileGroup
             icon.y = tileY + (tileGroup.height - icon.height) / 2 + 10f
             addOwnedActor(icon)
             resourceIcon = icon
+            resourceProvidedIcon?.toFront()
         }
 
         resourceIcon?.isVisible = effectiveVisible
@@ -178,7 +176,6 @@ class TileLayerResource(tileGroup: TileGroup, size: Float) : TileLayer(tileGroup
                 removeOwnedActor(resourceProvidedIcon!!)
                 resourceProvidedIcon = null
             }
-            resourceProvidedIcon?.toFront()
             resourceProvidedIcon?.isVisible = effectiveVisible
         }
     }

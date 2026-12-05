@@ -425,6 +425,7 @@ fun Stage.isNarrowerThan4to3() = viewport.screenHeight * 4 > viewport.screenWidt
 /** Wraps and returns an image in a [Group] of a given size*/
 fun Image.toGroup(size: Float): Group {
     return Group().apply {
+        isTransform = false
         setSize(size, size)
         this@toGroup.setSize(size, size)
         this@toGroup.center(this)
