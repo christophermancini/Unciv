@@ -91,7 +91,7 @@ class CivInfoStatsForNextTurn(val civInfo: Civilization) {
     }
 
     @Readonly
-    private fun getTransportationUpkeep(): Stats {
+    internal fun getTransportationUpkeep(): Stats {
         // NOTE: When this logic changes, you might need to update the UI-only ImprovementPickerScreen.getMaintenance function too.
 
         val transportationUpkeep = Stats()
@@ -185,7 +185,10 @@ class CivInfoStatsForNextTurn(val civInfo: Civilization) {
     @Readonly fun getUnitSupplyProductionPenalty(): Float = -min(getUnitSupplyDeficit() * 10f, 70f)
 
     @Readonly
-    fun getStatMapForNextTurn(): StatMap = timeThis("getStatMapForNextTurn") {
+    fun getStatMapForNextTurn(
+        transportUpkeep: Stats = getTransportationUpkeep(),
+        globalStatsFromUniques: StatMap = getGlobalStatsFromUniques()
+    ): StatMap = timeThis("getStatMapForNextTurn") {
         val statMap = StatMap()
         for (city in civInfo.cities) {
             for (entry in city.cityStats.finalStatList)
@@ -210,7 +213,7 @@ class CivInfoStatsForNextTurn(val civInfo: Civilization) {
             }
         }
 
-        statMap["Transportation upkeep"] = getTransportationUpkeep() * -1
+        statMap["Transportation upkeep"] = transportUpkeep * -1
         statMap["Unit upkeep"] = Stats(gold = -getUnitMaintenance().toFloat())
 
 
@@ -225,25 +228,34 @@ class CivInfoStatsForNextTurn(val civInfo: Civilization) {
         // negative gold hurts science
         // if we have - or 0, then the techs will never be complete and the tech button
         // will show a negative number of turns and int.max, respectively
-        if (statMap.values.map { it.gold }.sum() < 0 && civInfo.gold < 0) {
-            val scienceDeficit = max(statMap.values.map { it.gold }.sum(),
-                1 - statMap.values.map { it.science }.sum()
-            )// Leave at least 1
-            statMap["Treasury deficit"] = Stats(science = scienceDeficit)
+        if (civInfo.gold < 0) {
+            var goldSum = 0f
+            var scienceSum = 0f
+            for (s in statMap.values) {
+                goldSum += s.gold
+                scienceSum += s.science
+            }
+            if (goldSum < 0f) {
+                val scienceDeficit = max(goldSum, 1f - scienceSum) // Leave at least 1
+                statMap["Treasury deficit"] = Stats(science = scienceDeficit)
+            }
         }
         val goldDifferenceFromTrade = civInfo.diplomacy.values.sumOf { it.goldPerTurn() }
         if (goldDifferenceFromTrade != 0)
             statMap["Trade"] = Stats(gold = goldDifferenceFromTrade.toFloat())
 
-        for ((key, value) in getGlobalStatsFromUniques())
-            statMap.add(key,value)
+        for ((key, value) in globalStatsFromUniques)
+            statMap.add(key, value)
 
         return statMap
     }
 
 
     @Readonly
-    fun getHappinessBreakdown(): HashMap<String, Float> {
+    fun getHappinessBreakdown(
+        transportUpkeep: Stats = getTransportationUpkeep(),
+        globalStatsFromUniques: StatMap = getGlobalStatsFromUniques()
+    ): HashMap<String, Float> {
         val statMap = HashMap<String, Float>()
 
         statMap["Base happiness"] = civInfo.getDifficulty().baseHappiness.toFloat()
@@ -253,40 +265,47 @@ class CivInfoStatsForNextTurn(val civInfo: Civilization) {
             happinessPerUniqueLuxury += unique.params[0].toInt()
         }
 
-        val ownedLuxuries = civInfo.getCivResourceSupply().map { it.resource }
-            .filter { it.resourceType == ResourceType.Luxury }
-
-        val relevantLuxuries = civInfo.getCivResourceSupply().asSequence()
-            .map { it.resource }
-            .count { it.resourceType == ResourceType.Luxury
-                    && it.getMatchingUniques(UniqueType.ObsoleteWith)
-                .none { unique -> civInfo.tech.isResearched(unique.params[0]) } }
+        @LocalState val ownedLuxuries = HashSet<com.unciv.models.ruleset.tile.TileResource>()
+        var relevantLuxuries = 0
+        for (supply in civInfo.getCivResourceSupply()) {
+            val resource = supply.resource
+            if (resource.resourceType != ResourceType.Luxury) continue
+            ownedLuxuries.add(resource)
+            var obsolete = false
+            resource.forEachMatchingUnique(UniqueType.ObsoleteWith, GameContext.EmptyState) { unique ->
+                if (civInfo.tech.isResearched(unique.params[0])) obsolete = true
+            }
+            if (!obsolete) relevantLuxuries++
+        }
         statMap["Luxury resources"] = relevantLuxuries * happinessPerUniqueLuxury
 
-        val happinessBonusForCityStateProvidedLuxuries =
-            civInfo.getMatchingUniques(UniqueType.CityStateLuxuryHappiness).sumOf { it.params[0].toInt() } / 100f
-
-        val luxuriesProvidedByCityStates = civInfo.getKnownCivs().asSequence()
+        var cityStateLuxuryHappinessPercent = 0
+        civInfo.forEachMatchingUnique(UniqueType.CityStateLuxuryHappiness) { unique ->
+            cityStateLuxuryHappinessPercent += unique.params[0].toInt()
+        }
+        val luxuriesProvidedByCityStates = if (cityStateLuxuryHappinessPercent == 0) 0
+        else civInfo.getKnownCivs().asSequence()
             .filter { it.isCityState && it.allyCiv == civInfo }
             .flatMap { it.getCivResourceSupply().map { res -> res.resource } }
             .distinct()
             .count { it.resourceType === ResourceType.Luxury && ownedLuxuries.contains(it) }
 
         statMap["City-State Luxuries"] =
-            happinessPerUniqueLuxury * luxuriesProvidedByCityStates * happinessBonusForCityStateProvidedLuxuries
+            happinessPerUniqueLuxury * luxuriesProvidedByCityStates * (cityStateLuxuryHappinessPercent / 100f)
 
-        val luxuriesAllOfWhichAreTradedAway = civInfo.detailedCivResources
-            .filter {
-                it.amount < 0 && it.resource.resourceType == ResourceType.Luxury
-                        && (it.origin == "Trade" || it.origin == "Trade request")
-            }
-            .map { it.resource }
-            .filter { !ownedLuxuries.contains(it) }
+        var retainLuxuryPercent = 0
+        civInfo.forEachMatchingUnique(UniqueType.RetainHappinessFromLuxury) { unique ->
+            retainLuxuryPercent += unique.params[0].toInt()
+        }
+        val tradedAwayLuxuryCount = if (retainLuxuryPercent == 0) 0
+        else civInfo.detailedCivResources.count {
+            it.amount < 0 && it.resource.resourceType == ResourceType.Luxury
+                && (it.origin == "Trade" || it.origin == "Trade request")
+                && !ownedLuxuries.contains(it.resource)
+        }
 
         statMap["Traded Luxuries"] =
-            luxuriesAllOfWhichAreTradedAway.size * happinessPerUniqueLuxury *
-                    civInfo.getMatchingUniques(UniqueType.RetainHappinessFromLuxury)
-                        .sumOf { it.params[0].toInt() } / 100f
+            tradedAwayLuxuryCount * happinessPerUniqueLuxury * (retainLuxuryPercent / 100f)
 
         for (city in civInfo.cities) {
             // There appears to be a concurrency problem? In concurrent thread in ConstructionsTable.getConstructionButtonDTOs
@@ -296,18 +315,17 @@ class CivInfoStatsForNextTurn(val civInfo: Civilization) {
                 statMap[key] = value + (statMap[key] ?: 0f)
         }
 
-        val transportUpkeep = getTransportationUpkeep()
         if (transportUpkeep.happiness != 0f)
             statMap["Transportation Upkeep"] = -transportUpkeep.happiness
 
-        for ((key, value) in getGlobalStatsFromUniques())
+        for ((key, value) in globalStatsFromUniques)
             statMap[key] = value.happiness + (statMap[key] ?: 0f)
 
         return statMap
     }
 
     @Readonly
-    private fun getGlobalStatsFromUniques():StatMap {
+    internal fun getGlobalStatsFromUniques(): StatMap {
         val statMap = StatMap()
         if (civInfo.religionManager.religion != null) {
             civInfo.religionManager.religion!!.founderBeliefUniqueMap.forEachMatchingUnique(

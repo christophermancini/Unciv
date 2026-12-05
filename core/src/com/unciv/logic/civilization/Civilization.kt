@@ -487,13 +487,17 @@ class Civilization : IsPartOfGameInfoSerialization {
     val cache = CivInfoTransientCache(this)
 
     fun updateStatsForNextTurn(): Unit = timeThis<Unit>("Civilization.updateStatsForNextTurn") {
+        val transportUpkeep = stats.getTransportationUpkeep()
+        var globalStatsFromUniques = stats.getGlobalStatsFromUniques()
         val previousHappiness = stats.happiness
-        stats.happiness = stats.getHappinessBreakdown().values.sum().roundToInt()
+        stats.happiness = stats.getHappinessBreakdown(transportUpkeep, globalStatsFromUniques).values.sum().roundToInt()
         if (stats.happiness != previousHappiness && gameInfo.ruleset.allHappinessLevelsThatAffectUniques.any {
             stats.happiness < it != previousHappiness < it // If move from being below them to not, or vice versa
-            })
+            }) {
             for (city in cities) city.cityStats.update(updateCivStats = false)
-        val statMapForNextTurn = stats.getStatMapForNextTurn()
+            globalStatsFromUniques = stats.getGlobalStatsFromUniques()
+        }
+        val statMapForNextTurn = stats.getStatMapForNextTurn(transportUpkeep, globalStatsFromUniques)
 
         val newStats = Stats()
         for (stats in statMapForNextTurn.values) newStats.add(stats)

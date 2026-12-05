@@ -278,11 +278,11 @@ class PolicyManager : IsPartOfGameInfoSerialization {
 
         civInfo.cache.updateCivResources()
 
-        // This ALSO has the side-effect of updating the CivInfo statForNextTurn so we don't need to call it explicitly
         for (city in civInfo.cities) {
-            city.cityStats.update()
+            city.cityStats.update(updateCivStats = false)
             city.reassignPopulationDeferred()
         }
+        civInfo.updateStatsForNextTurn()
 
         if (!canAdoptPolicy()) shouldOpenPolicyPicker = false
     }
@@ -314,11 +314,11 @@ class PolicyManager : IsPartOfGameInfoSerialization {
 
         civInfo.cache.updateCivResources()
 
-        // This ALSO has the side-effect of updating the CivInfo statForNextTurn so we don't need to call it explicitly
         for (city in civInfo.cities) {
-            city.cityStats.update()
+            city.cityStats.update(updateCivStats = false)
             city.reassignPopulationDeferred()
         }
+        civInfo.updateStatsForNextTurn()
     }
 
     /**

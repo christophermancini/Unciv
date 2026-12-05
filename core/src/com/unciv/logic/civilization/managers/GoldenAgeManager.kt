@@ -63,7 +63,8 @@ class GoldenAgeManager : IsPartOfGameInfoSerialization {
         }
         //Golden Age can happen mid turn with Great Artist effects
         for (city in civInfo.cities)
-            city.cityStats.update()
+            city.cityStats.update(updateCivStats = false)
+        civInfo.updateStatsForNextTurn()
     }
 
     fun endTurn(happiness: Int) {
