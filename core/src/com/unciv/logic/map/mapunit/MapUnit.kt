@@ -822,6 +822,7 @@ class MapUnit : IsPartOfGameInfoSerialization {
         tempUniquesMap = UniqueMap(uniqueSources)
         nonUnitUniquesMap = UniqueMap(otherUniqueSources)
         cache.updateUniques()
+        if (::currentTile.isInitialized) movement.clearPathfindingCache()
     }
 
     fun copyStatisticsTo(newUnit: MapUnit) {

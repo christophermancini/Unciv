@@ -6,9 +6,11 @@ import com.unciv.Constants
 import com.unciv.UncivGame
 import com.unciv.logic.automation.unit.UnitAutomation
 import com.unciv.logic.civilization.Civilization
+import com.unciv.logic.civilization.PlayerType
 import com.unciv.logic.civilization.diplomacy.DiplomacyManager
 import com.unciv.logic.civilization.diplomacy.DiplomaticStatus
 import com.unciv.logic.map.mapunit.MapUnit
+import com.unciv.logic.map.mapunit.UnitTurnManager
 import com.unciv.logic.map.mapunit.movement.UnitMovement
 import com.unciv.logic.map.tile.Tile
 import com.unciv.models.UnitActionType
@@ -27,6 +29,7 @@ import com.unciv.view.MapUnitView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -883,5 +886,64 @@ class UnitMovementTests(private val pathfindingAlgorithm: PathfindingAlgorithm) 
         assertFalse(bomber.movement.canMoveTo(water))
         assertEquals(cityTile, bomber.currentTile)
         assertFalse(bomber.isTransported)
+    }
+
+    @Test
+    fun `AI pathfinding cache hits immediately after spawn and startTurn and invalidates on movement change`() {
+        if (pathfindingAlgorithm != ClassicPathfinding) return
+
+        val aiCiv = testGame.addCiv().apply { playerType = PlayerType.AI }
+        val start = testGame.getTile(0, 0)
+        val dest = testGame.getTile(0, 2)
+        val unit = testGame.addUnit("Warrior", aiCiv, start)
+
+        // Newly spawned unit (before any clearPathfindingCache call) should cache immediately
+        val initialDistances = unit.movement.getDistanceToTiles()
+        assertSame(initialDistances, unit.movement.getDistanceToTiles())
+
+        // After exhausting movement and starting next turn, cache must hit immediately
+        unit.currentMovement = 0f
+        UnitTurnManager(unit).startTurn()
+        val turnDistances = unit.movement.getDistanceToTiles()
+        assertNotSame(initialDistances, turnDistances)
+        assertSame(turnDistances, unit.movement.getDistanceToTiles())
+
+        val firstPath = unit.movement.getShortestPath(dest)
+        assertTrue(firstPath.isNotEmpty())
+        assertSame(firstPath, unit.movement.getShortestPath(dest))
+
+        // Spending movement without moving invalidates the old cache and caches the new state
+        unit.currentMovement = 1f
+        val reducedDistances = unit.movement.getDistanceToTiles()
+        assertNotSame(turnDistances, reducedDistances)
+        assertSame(reducedDistances, unit.movement.getDistanceToTiles())
+    }
+
+    @Test
+    fun `shortestPath cache distinguishes avoidDamagingTerrain for mountain-crossing civs`() {
+        if (pathfindingAlgorithm != ClassicPathfinding) return
+
+        val aiCiv = testGame.addCiv().apply {
+            playerType = PlayerType.AI
+            passThroughImpassableUnlocked = true
+            passableImpassables.add(Constants.mountain)
+        }
+        testGame.makeHexagonalMap(3)
+        val start = testGame.getTile(0, 0)
+        val dest = testGame.getTile(3, 0)
+        // Two rings of mountains around start so a 2-MP unit must end a turn on a mountain
+        start.forEachTileInDistanceRange(1..2) { tile ->
+            testGame.setTileTerrain(tile.position, Constants.mountain)
+        }
+        val unit = testGame.addUnit("Warrior", aiCiv, start)
+        UnitTurnManager(unit).startTurn()
+
+        // Default call first tries avoidDamagingTerrain=true (empty), then finds a path through mountains
+        val mountainPath = unit.movement.getShortestPath(dest, avoidDamagingTerrain = false)
+        assertTrue(mountainPath.isNotEmpty())
+        assertSame(mountainPath, unit.movement.getShortestPath(dest, avoidDamagingTerrain = false))
+
+        // Explicitly requesting avoidDamagingTerrain=true must still return empty
+        assertTrue(unit.movement.getShortestPath(dest, avoidDamagingTerrain = true).isEmpty())
     }
 }

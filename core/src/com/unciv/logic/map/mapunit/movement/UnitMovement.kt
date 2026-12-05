@@ -48,10 +48,15 @@ import java.util.BitSet
 class UnitMovement(val unit: MapUnit) {
 
     @Cache private val pathfindingCache = PathfindingCache(unit)
-    @Cache private val aStarPathing by lazy { PathingMap.createUnitPathingMap(unit) }
-    @Cache private val aStarPathingWithoutZoneControl by lazy { PathingMap.createUnitPathingMap(unit, considerZoneOfControl = false) }
-    @Cache private val aStarPathingWithoutEscort by lazy { PathingMap.createUnitPathingMap(unit, includeEscortUnit = false) }
-    @Cache private val roadPathing by lazy { PathingMap.createRoadPathingMap(unit.civ, unit.currentTile) }
+    @Cache private val aStarPathingLazy = lazy { PathingMap.createUnitPathingMap(unit) }
+    @Cache private val aStarPathingWithoutZoneControlLazy = lazy { PathingMap.createUnitPathingMap(unit, considerZoneOfControl = false) }
+    @Cache private val aStarPathingWithoutEscortLazy = lazy { PathingMap.createUnitPathingMap(unit, includeEscortUnit = false) }
+    @Cache private val roadPathingLazy = lazy { PathingMap.createRoadPathingMap(unit.civ, unit.currentTile) }
+
+    private val aStarPathing @Readonly get() = aStarPathingLazy.value
+    private val aStarPathingWithoutZoneControl @Readonly get() = aStarPathingWithoutZoneControlLazy.value
+    private val aStarPathingWithoutEscort @Readonly get() = aStarPathingWithoutEscortLazy.value
+    private val roadPathing @Readonly get() = roadPathingLazy.value
 
     class ParentTileAndTotalMovement(val tile: Tile, val parentTile: Tile, val totalMovement: Float)
 
@@ -157,26 +162,28 @@ class UnitMovement(val unit: MapUnit) {
         if (UncivGame.Current.settings.useAStarPathfinding)
             return aStarPathing.getShortestPath(destination) ?: listOf()
 
+        pathfindingCache.getShortestPathCache(destination, avoidDamagingTerrain)?.let { return it }
+
         // First try and find a path without damaging terrain
         if (!avoidDamagingTerrain && unit.civ.passThroughImpassableUnlocked && unit.baseUnit.isLandUnit) {
             val damageFreePath = getShortestPath(destination, true)
-            if (damageFreePath.isNotEmpty()) return damageFreePath
+            if (damageFreePath.isNotEmpty()) {
+                pathfindingCache.setShortestPathCache(destination, damageFreePath, false)
+                return damageFreePath
+            }
         }
 
         if (destination.neighbors.none { isUnknownTileWeShouldAssumeToBePassable(it) || canPassThrough(it) }) {
             // edge case where this all of the tiles around the destination are
             // explored and known the unit can't pass through any of thoes tiles so we know a priori that no path exists
-            pathfindingCache.setShortestPathCache(destination, listOf())
+            pathfindingCache.setShortestPathCache(destination, listOf(), avoidDamagingTerrain)
             return listOf()
         }
-        val cachedPath = pathfindingCache.getShortestPathCache(destination)
-        if (cachedPath.isNotEmpty())
-            return cachedPath
 
         val currentTile = unit.getTile()
         if (currentTile.position == destination.position) {
             // edge case that's needed, so that workers will know that they can reach their own tile. *sigh*
-            pathfindingCache.setShortestPathCache(destination, listOf(currentTile))
+            pathfindingCache.setShortestPathCache(destination, listOf(currentTile), avoidDamagingTerrain)
             return listOf(currentTile)
         }
 
@@ -238,7 +245,7 @@ class UnitMovement(val unit: MapUnit) {
                             intermediateTile = movementTreeParents[intermediateTile]!!
                         }
                         path.reverse() // and reverse in order to get the list in chronological order
-                        pathfindingCache.setShortestPathCache(destination, path)
+                        pathfindingCache.setShortestPathCache(destination, path, avoidDamagingTerrain)
 
                         return path
                     }
@@ -255,7 +262,7 @@ class UnitMovement(val unit: MapUnit) {
 
             if (newTilesToCheck.isEmpty()) {
                 // there is NO PATH (eg blocked by enemy units)
-                pathfindingCache.setShortestPathCache(destination, emptyList())
+                pathfindingCache.setShortestPathCache(destination, emptyList(), avoidDamagingTerrain)
                 return emptyList()
             }
 
@@ -1002,10 +1009,10 @@ class UnitMovement(val unit: MapUnit) {
 
     fun clearPathfindingCache() {
         pathfindingCache.clear()
-        aStarPathing.clear()
-        aStarPathingWithoutZoneControl.clear()
-        aStarPathingWithoutEscort.clear()
-        roadPathing.clear()
+        if (aStarPathingLazy.isInitialized()) aStarPathingLazy.value.clear()
+        if (aStarPathingWithoutZoneControlLazy.isInitialized()) aStarPathingWithoutZoneControlLazy.value.clear()
+        if (aStarPathingWithoutEscortLazy.isInitialized()) aStarPathingWithoutEscortLazy.value.clear()
+        if (roadPathingLazy.isInitialized()) roadPathingLazy.value.clear()
     }
 
 }
@@ -1022,6 +1029,7 @@ class UnitMovement(val unit: MapUnit) {
 class PathfindingCache(private val unit: MapUnit) {
     private var shortestPathCache = listOf<Tile>()
     private var destination: Tile? = null
+    private var avoidDamagingTerrain = false
     private var movement = -1f
     private var currentTile: Tile? = null
     private var distanceToTilesCache: PathsToTilesWithinTurn? = null
@@ -1031,20 +1039,20 @@ class PathfindingCache(private val unit: MapUnit) {
      * to have a specific behavior) */
     @Readonly private fun isValid(): Boolean = (movement == unit.currentMovement) && (unit.getTile() == currentTile)
 
-    fun getShortestPathCache(destination: Tile): List<Tile> {
-        if (unit.civ.isHuman()) return listOf()
-        if (isValid() && this.destination == destination) {
+    fun getShortestPathCache(destination: Tile, avoidDamagingTerrain: Boolean = false): List<Tile>? {
+        if (unit.civ.isHuman()) return null
+        if (isValid() && this.destination == destination && this.avoidDamagingTerrain == avoidDamagingTerrain) {
             return shortestPathCache
         }
-        return listOf()
+        return null
     }
 
-    fun setShortestPathCache(destination: Tile, newShortestPath: List<Tile>) {
+    fun setShortestPathCache(destination: Tile, newShortestPath: List<Tile>, avoidDamagingTerrain: Boolean = false) {
         if (unit.civ.isHuman()) return
-        if (isValid()) {
-            shortestPathCache = newShortestPath
-            this.destination = destination
-        }
+        if (!isValid()) clear()
+        shortestPathCache = newShortestPath
+        this.destination = destination
+        this.avoidDamagingTerrain = avoidDamagingTerrain
     }
 
     /** Cached result of the default [UnitMovement.getDistanceToTiles]. AI only, same validity as the shortest path cache */
@@ -1052,7 +1060,8 @@ class PathfindingCache(private val unit: MapUnit) {
         if (unit.civ.isHuman() || !isValid()) null else distanceToTilesCache
 
     fun setDistanceToTilesCache(paths: PathsToTilesWithinTurn) {
-        if (unit.civ.isHuman() || !isValid()) return
+        if (unit.civ.isHuman()) return
+        if (!isValid()) clear()
         distanceToTilesCache = paths
     }
 
@@ -1061,6 +1070,7 @@ class PathfindingCache(private val unit: MapUnit) {
         movement = unit.currentMovement
         currentTile = unit.getTile()
         destination = null
+        avoidDamagingTerrain = false
         shortestPathCache = listOf()
     }
 }
