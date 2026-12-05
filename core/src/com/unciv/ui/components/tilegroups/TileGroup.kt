@@ -110,7 +110,7 @@ open class TileGroup(
                 // We switched viewers - e.g. spectator changing who it's spectating as
                 tileView = viewingCiv.gameView.getTile(tileView)
         }
-        neighbors = tileView.getNeighbors().toList()
+        neighbors = tileView.getNeighbors(neighbors)
         layerMisc.removeHexOutline()
         layerMisc.hideTerrainOverlay()
         layerOverlay.hideHighlight()

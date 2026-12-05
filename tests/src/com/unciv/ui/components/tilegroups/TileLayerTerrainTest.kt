@@ -1,6 +1,7 @@
 package com.unciv.ui.components.tilegroups
 
 import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable
+import com.unciv.Constants
 import com.unciv.dev.FontDesktop
 import com.unciv.logic.map.HexCoord
 import com.unciv.models.tilesets.TileSetCache
@@ -34,6 +35,35 @@ class TileLayerTerrainTest {
         field.isAccessible = true
         val drawables = field.get(ImageGetter) as HashMap<String, TextureRegionDrawable>
         drawables[name] = drawables[existing]!!
+    }
+
+    @Test
+    fun coastEdgeFollowsNeighborTerrainAndExploration() {
+        testGame.makeHexagonalMap(3)
+        val viewer = testGame.addCiv()
+        val ocean = testGame.setTileTerrain(HexCoord.Zero, Constants.ocean)
+        val coast = testGame.setTileTerrain(HexCoord(1, 1), Constants.coast)
+        ocean.setExplored(viewer, true)
+        val view = GameView(testGame.gameInfo, viewer)
+        val group = TileGroup(view.getTile(ocean), TileSetStrings("HexaRealm"))
+        val topEdge = "TileSets/HexaRealm/Edges/Water-Ocean/Water-Ocean-Coast-Top"
+        fun showsEdge(): Boolean {
+            group.update(view.civView)
+            return group.layerTerrain.tileBaseImages.any { it.name == topEdge }
+        }
+
+        Assert.assertFalse(showsEdge())
+        coast.setExplored(viewer, true)
+        Assert.assertTrue(showsEdge())
+        val explored = group.neighbors
+        testGame.setTileTerrain(coast.position, Constants.ocean)
+        Assert.assertFalse(showsEdge())
+        Assert.assertSame(explored, group.neighbors)
+        testGame.setTileTerrain(coast.position, Constants.coast)
+        Assert.assertTrue(showsEdge())
+        coast.setExplored(viewer, false)
+        Assert.assertFalse(showsEdge())
+        Assert.assertEquals(listOf(view.getTile(coast)), explored)
     }
 
     @Test

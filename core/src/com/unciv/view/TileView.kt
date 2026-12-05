@@ -113,8 +113,22 @@ class TileView internal constructor(private val tile: Tile, val tileMapView: Til
     /** Neighbors the viewer has explored */
     @Readonly override fun getNeighbors(): Sequence<TileView> =
         tile.neighbors
-            .filter { viewer == null || it.isExplored(viewer) }
+            .filter { isExploredNeighbor(it) }
             .map { tileMapView.getTile(it) }
+
+    @Readonly private fun isExploredNeighbor(neighbor: Tile) = viewer == null || neighbor.isExplored(viewer)
+
+    /** Reuse the previous snapshot when exploration and viewing perspective still match. */
+    @Readonly internal fun getNeighbors(previous: List<TileView>): List<TileView> {
+        var count = 0
+        for (neighbor in tile.neighbors) {
+            if (!isExploredNeighbor(neighbor)) continue
+            if (count >= previous.size || previous[count] !== tileMapView.getTile(neighbor))
+                return getNeighbors().toList()
+            count++
+        }
+        return if (count == previous.size) previous else previous.take(count)
+    }
     // Maybe we can move this to hexmath, will require extra input of map width/radius
     @Readonly fun getNeighborClockPosition(neighbor: TileView): Int = tile.tileMap.getNeighborTileClockPosition(tile, neighbor.unwrap())
     // This is an odd one - ideally the API should expose terrains, not...this, this is a specific performance boost 

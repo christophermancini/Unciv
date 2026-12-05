@@ -6,6 +6,8 @@ import com.unciv.UncivGame
 import com.unciv.logic.map.NeighborDirection
 import com.unciv.view.ForeignCivView
 import com.unciv.view.ForeignMapUnitView
+import com.unciv.view.TileView
+import com.unciv.view.getBaseTerrain
 import com.unciv.logic.map.tile.RoadStatus
 import com.unciv.models.metadata.GameSettings
 import com.unciv.models.ruleset.Ruleset
@@ -90,6 +92,33 @@ class TileSetStrings(
             EdgeTileImage(it, originTileFilter, destinationTileFilter, neighborDirectionEnumValue)
         }
         .groupBy { it.edgeType }
+
+    private data class EdgeKey(
+        val direction: NeighborDirection,
+        val originNames: Set<String>,
+        val originType: String,
+        val destinationNames: Set<String>,
+        val destinationType: String
+    )
+
+    // A heavily modded map can produce many terrain combinations. Evicted matches are cheap to rebuild.
+    private val matchingEdges = object : LinkedHashMap<EdgeKey, List<String>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<EdgeKey, List<String>>) = size > 2048
+    }
+
+    internal fun getMatchingEdges(origin: TileView, destination: TileView, direction: NeighborDirection?): List<String> {
+        if (direction == null) return emptyList()
+        val candidates = edgeImagesByPosition[direction] ?: return emptyList()
+        val key = EdgeKey(direction, origin.getCachedTerrainNameSet(), origin.getBaseTerrain().type.name,
+            destination.getCachedTerrainNameSet(), destination.getBaseTerrain().type.name)
+        return matchingEdges.getOrPut(key) {
+            candidates.mapNotNull { edge ->
+                if ((edge.originTileFilter in key.originNames || edge.originTileFilter == key.originType)
+                    && (edge.destinationTileFilter in key.destinationNames || edge.destinationTileFilter == key.destinationType))
+                    edge.fileName else null
+            }
+        }
+    }
 
     val unitsLocation = unitSetLocation + "Units/"
 
