@@ -35,6 +35,14 @@ class FileConversionsTest {
     }
 
     @Test
+    fun stringExportsPreserveJsonAcrossWriterBoundaries() {
+        val expected = Payload().apply { name = "城🌍\n".repeat(20_000) }
+        val plain = plainJson(expected)
+        assertEquals(plain, FileConversions.jsonToString(expected, zip = false))
+        assertEquals(plain, FileConversions.unzip(FileConversions.jsonToString(expected, zip = true)))
+    }
+
+    @Test
     fun readsZippedJson() {
         val expected = payload(10)
         assertRoundTrip(expected, FileConversions.readJson(stream(FileConversions.zip(plainJson(expected))), Payload::class.java))

@@ -23,8 +23,7 @@ object MapSaver {
     }
     fun mapToSavedString(tileMap: TileMap): String {
         tileMap.assignContinents(TileMap.AssignContinentsMode.Reassign)
-        val mapJson = json().toJson(tileMap)
-        return if (saveZipped) FileConversions.zip(mapJson) else mapJson
+        return FileConversions.jsonToString(tileMap, saveZipped)
     }
 
     fun saveMap(mapName: String, tileMap: TileMap) {

@@ -65,11 +65,20 @@ object FileConversions {
     /** Writes [obj] as JSON to [file], gzip-compressing and base64-encoding it first if [zip] is true. */
     fun writeJson(file: FileHandle, obj: Any, zip: Boolean) {
         if (zip) {
-            zippedOutputStream(file.write(false)).writer(Charsets.UTF_8).use {
-                json().toJson(obj, it)
-            }
+            writeZippedJson(obj, file.write(false))
         } else {
             json().toJson(obj, file)
         }
+    }
+
+    fun jsonToString(obj: Any, zip: Boolean): String {
+        if (!zip) return json().toJson(obj)
+        val output = ByteArrayOutputStream()
+        writeZippedJson(obj, output)
+        return output.toString(Charsets.UTF_8.name())
+    }
+
+    private fun writeZippedJson(obj: Any, output: OutputStream) {
+        zippedOutputStream(output).bufferedWriter(Charsets.UTF_8).use { json().toJson(obj, it) }
     }
 }

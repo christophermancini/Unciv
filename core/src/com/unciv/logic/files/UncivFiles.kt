@@ -488,14 +488,12 @@ class UncivFiles(
             game.version = CompatibilityVersion.CURRENT_COMPATIBILITY_VERSION
 
             if (updateChecksum) game.checksum = game.calculateChecksum()
-            val plainJson = json().toJson(game)
-
-            return if (forceZip ?: saveZipped) FileConversions.zip(plainJson) else plainJson
+            return FileConversions.jsonToString(game, forceZip ?: saveZipped)
         }
 
         /** Returns gzipped serialization of preview [game] */
         fun gameInfoToString(game: GameInfoPreview): String {
-            return FileConversions.zip(json().toJson(game))
+            return FileConversions.jsonToString(game, zip = true)
         }
 
         private val charsForbiddenInFileNames = setOf('\\', '/', ':')
