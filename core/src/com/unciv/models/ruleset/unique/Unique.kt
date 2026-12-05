@@ -31,9 +31,13 @@ class Unique(val text: String, val sourceObjectType: UniqueTarget? = null, val s
         else Stats.parse(firstStatParam)
     }
     val modifiers: List<Unique> = text.getModifiers()
-    val modifiersMap: Map<UniqueType, List<Unique>> = modifiers.filterNot { it.type == null }.groupBy { it.type!! }
+    val modifiersMap: Map<UniqueType, List<Unique>> =
+        if (modifiers.isEmpty()) emptyMap() else modifiers.filterNot { it.type == null }.groupBy { it.type!! }
 
     val isTimedTriggerable = hasModifier(UniqueType.ConditionalTimedUnique)
+    val hasMultiplicationModifiers = hasModifier(UniqueType.ForEveryCountable) ||
+        hasModifier(UniqueType.ForEveryAmountCountable) ||
+        hasModifier(UniqueType.ForEveryAdjacentTile)
 
     val isTriggerable = type != null && (
         type.targetTypes.any { it.canAcceptUniqueTarget(UniqueTarget.Triggerable) }
@@ -99,6 +103,7 @@ class Unique(val text: String, val sourceObjectType: UniqueTarget? = null, val s
 
     @Readonly
     fun getUniqueMultiplier(gameContext: GameContext): Int {
+        if (!hasMultiplicationModifiers) return 1
         if (gameContext == GameContext.IgnoreMultiplicationForCaching)
             return 1
         
@@ -119,10 +124,11 @@ class Unique(val text: String, val sourceObjectType: UniqueTarget? = null, val s
             amount *= multiplier / perEvery
         }
 
-        if (gameContext.relevantTile != null){
+        val relevantTile = gameContext.relevantTile
+        if (relevantTile != null) {
             val forEveryAdjacentTileModifiers = getModifiers(UniqueType.ForEveryAdjacentTile)
             for (conditional in forEveryAdjacentTileModifiers) {
-                val multiplier = gameContext.relevantTile!!.neighbors
+                val multiplier = relevantTile.neighbors
                     .count { it.matchesFilter(conditional.params[0]) }
                 amount *= multiplier
             }
@@ -134,12 +140,17 @@ class Unique(val text: String, val sourceObjectType: UniqueTarget? = null, val s
     /** Multiplies the unique according to the multiplication conditionals */
     @Readonly
     fun getMultiplied(gameContext: GameContext): Sequence<Unique> {
+        if (!hasMultiplicationModifiers) return sequenceOf(this)
         val multiplier = getUniqueMultiplier(gameContext)
         return EndlessSequenceOf(this).take(multiplier)
     }
     
     @Readonly
     fun forEachMultiplied(gameContext: GameContext, op:(Unique)->Unit) {
+        if (!hasMultiplicationModifiers) {
+            op(this)
+            return
+        }
         val multiplier = getUniqueMultiplier(gameContext)
         for (j in 0..<multiplier)
             op(this)

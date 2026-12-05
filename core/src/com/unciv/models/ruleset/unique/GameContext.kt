@@ -55,36 +55,33 @@ data class GameContext(
     )
 
 
-    val relevantUnit by lazy {
-        if (ourCombatant != null && ourCombatant is MapUnitCombatant) ourCombatant.unit
-        else unit
-    }
+    val relevantUnit: MapUnit?
+        @Readonly get() = (ourCombatant as? MapUnitCombatant)?.unit ?: unit
 
-    val relevantTile by lazy { attackedTile
-        ?: tile
-        // We need to protect against conditionals checking tiles for units pre-placement - see #10425, #10512
-        ?: relevantUnit?.run { if (hasTile()) getTile() else null }
-        ?: city?.getCenterTileOrNull()
-    }
+    val relevantTile: Tile?
+        @Readonly get() = attackedTile
+            ?: tile
+            // We need to protect against conditionals checking tiles for units pre-placement - see #10425, #10512
+            ?: relevantUnit?.run { if (hasTile()) getTile() else null }
+            ?: city?.getCenterTileOrNull()
 
-    val relevantCity by lazy {
-        if (city != null) return@lazy city
-        // Edge case: If we attack a city, the "relevant tile" becomes the attacked tile -
-        //  but we DO NOT want that city to become the relevant city because then *our* conditionals get checked against
-        //  the *other civ's* cities, leading to e.g. resource amounts being defined as the *other civ's* resource amounts
-        val relevantTileForCity = tile ?: relevantUnit?.run { if (hasTile()) getTile() else null }
-        val cityForRelevantTile = relevantTileForCity?.getCity()
-        if (cityForRelevantTile != null &&
-            // ...and we can't use the relevantCiv here either, because that'll cause a loop
-            (cityForRelevantTile.civ == civInfo || cityForRelevantTile.civ == relevantUnit?.civ)) return@lazy cityForRelevantTile
-        else return@lazy null
-    }
+    val relevantCity: City?
+        @Readonly get() {
+            if (city != null) return city
+            // Edge case: If we attack a city, the "relevant tile" becomes the attacked tile -
+            //  but we DO NOT want that city to become the relevant city because then *our* conditionals get checked against
+            //  the *other civ's* cities, leading to e.g. resource amounts being defined as the *other civ's* resource amounts
+            val unit = relevantUnit
+            val relevantTileForCity = tile ?: unit?.run { if (hasTile()) getTile() else null }
+            val cityForRelevantTile = relevantTileForCity?.getCity()
+            return if (cityForRelevantTile != null &&
+                // ...and we can't use the relevantCiv here either, because that'll cause a loop
+                (cityForRelevantTile.civ == civInfo || cityForRelevantTile.civ == unit?.civ)) cityForRelevantTile
+            else null
+        }
 
-    val relevantCiv by lazy {
-        civInfo ?:
-        relevantCity?.civ ?:
-        relevantUnit?.civ
-    }
+    val relevantCiv: Civilization?
+        @Readonly get() = civInfo ?: relevantCity?.civ ?: relevantUnit?.civ
     
     @Readonly
     fun stateBasedRandom(caller: String, seed: Int=31) =
@@ -92,20 +89,17 @@ data class GameContext(
         
     @Readonly
     fun getResourceAmount(resourceName: String): Int {
-        return when {
-            relevantCity != null -> relevantCity!!.getAvailableResourceAmount(resourceName)
-            relevantCiv != null -> relevantCiv!!.getResourceAmount(resourceName)
-            else -> 0
-        }
+        val city = relevantCity
+        if (city != null) return city.getAvailableResourceAmount(resourceName)
+        return relevantCiv?.getResourceAmount(resourceName) ?: 0
     }
 
     @Readonly
-    fun getStatAmount(stat: Stat) : Int {
-        return when {
-            relevantCity != null -> relevantCity!!.getStatReserve(stat)
-            relevantCiv != null && stat in Stat.statsWithCivWideField -> relevantCiv!!.getStatReserve(stat)
-            else -> 0
-        }
+    fun getStatAmount(stat: Stat): Int {
+        val city = relevantCity
+        if (city != null) return city.getStatReserve(stat)
+        val civ = relevantCiv
+        return if (civ != null && stat in Stat.statsWithCivWideField) civ.getStatReserve(stat) else 0
     }
 
     companion object {
