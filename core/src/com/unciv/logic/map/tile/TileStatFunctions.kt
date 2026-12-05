@@ -35,25 +35,39 @@ class TileStatFunctions(val tile: Tile) {
     @Readonly
     fun getTileStats(city: City?, observingCiv: Civilization?): Stats = timeThis("getTileStats") {
         val gameContext = GameContext(civInfo = observingCiv, city = city, tile = tile)
+        return collectTileStats(city, observingCiv, gameContext, breakdown = null, applyPercentages = true)
+    }
+
+    @Readonly
+    fun getTileStatsBreakdown(city: City?, observingCiv: Civilization?): List<Pair<String, Stats>> {
+        val gameContext = GameContext(civInfo = observingCiv, city = city, tile = tile)
+        @LocalState val listOfStats = ArrayList<Pair<String, Stats>>()
+        collectTileStats(city, observingCiv, gameContext, breakdown = listOfStats, applyPercentages = false)
+        // To ensure that the original stats (in uniques, terrains, etc) are not modified by callers, clone non-empty entries
+        return listOfStats.mapNotNull { if (it.second.isEmpty()) null else it.first to it.second.clone() }
+    }
+
+    /**
+     * Centralized tile stat calculation shared by [getTileStats] (with [breakdown] == null to avoid
+     * intermediate list/pair/string allocations) and [getTileStatsBreakdown].
+     */
+    @Readonly
+    private fun collectTileStats(
+        city: City?,
+        observingCiv: Civilization?,
+        gameContext: GameContext,
+        @LocalState breakdown: ArrayList<Pair<String, Stats>>?,
+        applyPercentages: Boolean
+    ): Stats {
         @LocalState val terrainStats = Stats()
-        var otherYieldsIgnored = false
+        val otherYieldsIgnored = collectTerrainStats(gameContext, terrainStats, breakdown)
 
-        // allTerrains iterates over base, natural wonder, then features
-        for (terrain in tile.allTerrains) {
-            if (terrain.hasUnique(UniqueType.NullifyYields, gameContext)) {
-                terrainStats.clear()
-                addSingleTerrainStats(terrain, gameContext, terrainStats)
-                otherYieldsIgnored = true
-                break
-            }
-            if (terrain.overrideStats) terrainStats.clear()
-            addSingleTerrainStats(terrain, gameContext, terrainStats)
-        }
+        val improvement = if (otherYieldsIgnored) null // Treat it as if there is no improvement
+            else tile.getUnpillagedTileImprovement()
+        @LocalState val improvementStats = improvement?.cloneStats() ?: Stats.ZERO // If improvement==null, will never be added to
 
-        val improvement = if (otherYieldsIgnored) null else tile.getUnpillagedTileImprovement()
-        @LocalState val improvementStats = improvement?.cloneStats() ?: Stats.ZERO
-
-        val road = if (otherYieldsIgnored) null else tile.getUnpillagedRoadImprovement()
+        val road = if (otherYieldsIgnored) null
+            else tile.getUnpillagedRoadImprovement()
         @LocalState val roadStats = road?.cloneStats() ?: Stats.ZERO
 
         if (city != null) {
@@ -61,9 +75,11 @@ class TileStatFunctions(val tile: Tile) {
                 val tileType = unique.params[1]
                 if (improvement != null && improvement.matchesFilter(tileType, gameContext))
                     improvementStats.add(unique.stats)
-                else if (tile.matchesFilter(tileType, observingCiv))
+                else if (tile.matchesFilter(tileType, observingCiv)) {
                     terrainStats.add(unique.stats)
-                else if (road != null && road.matchesFilter(tileType, gameContext))
+                    if (breakdown != null)
+                        breakdown.add("{${unique.sourceObjectName}} ({${unique.getDisplayText()}})" to unique.stats)
+                } else if (road != null && road.matchesFilter(tileType, gameContext))
                     roadStats.add(unique.stats)
             }
             city.forEachMatchingUnique(UniqueType.StatsFromTiles, gameContext) { unique: Unique ->
@@ -78,16 +94,25 @@ class TileStatFunctions(val tile: Tile) {
 
         if (tile.isAdjacentToRiver()) {
             val river = riverTerrain
-            if (river == null)
+            if (river == null) {
                 terrainStats.gold += 1f  // Fallback for legacy mods
-            else
-                addSingleTerrainStats(river, gameContext, terrainStats)
+                if (breakdown != null) breakdown.add("River" to Stats(gold = 1f))
+            } else {
+                //TODO this is one approach to get these stats in - supporting only the Stats UniqueType.
+                //     Alternatives: append riverTerrain to allTerrains, or append riverTerrain.uniques to
+                //     the Tile's UniqueObjects/UniqueMap (while copying onl<e> base Stats directly here)
+                addSingleTerrainStats(river, gameContext, terrainStats, breakdown)
+            }
         }
 
         var minimumStats = if (tile.isCityCenter()) Stats.DefaultCityCenterMinimum else Stats.ZERO
         if (observingCiv != null) {
+            // resource base
             val resource = tile.tileResource
-            if (observingCiv.canSeeResource(resource)) terrainStats.add(resource)
+            if (observingCiv.canSeeResource(resource)) {
+                terrainStats.add(resource)
+                if (breakdown != null) breakdown.add(resource.name to resource)
+            }
 
             if (improvement != null) {
                 addExtraImprovementStats(improvement, observingCiv, gameContext, improvementStats)
@@ -104,59 +129,59 @@ class TileStatFunctions(val tile: Tile) {
                 addExtraImprovementStats(road, observingCiv, gameContext, roadStats)
         }
 
+        if (breakdown != null) {
+            if (road != null) breakdown.add(road.name to roadStats)
+            if (improvement != null) breakdown.add(improvement.name to improvementStats)
+        }
+
         if (minimumStats !== Stats.ZERO) {
+            @LocalState var missingStats: Stats? = null
             for (stat in Stat.entries) {
                 val total = terrainStats[stat] + improvementStats[stat] + roadStats[stat]
-                if (total < minimumStats[stat])
-                    terrainStats[stat] += minimumStats[stat] - total
+                if (total < minimumStats[stat]) {
+                    val delta = minimumStats[stat] - total
+                    terrainStats[stat] += delta
+                    if (breakdown != null) {
+                        @LocalState val target = missingStats ?: Stats()
+                        missingStats = target
+                        target[stat] = delta
+                    }
+                }
             }
+            if (breakdown != null && missingStats != null) breakdown.add("Minimum" to missingStats)
         }
 
         if (observingCiv != null && observingCiv.goldenAges.isGoldenAge()) {
             val totalGold = terrainStats.gold + improvementStats.gold + roadStats.gold
-            if (totalGold != 0f) terrainStats.gold += 1f
+            if (totalGold != 0f) {
+                terrainStats.gold += 1f
+                if (breakdown != null) breakdown.add("Golden Age" to Stats(gold = 1f))
+            }
         }
 
+        if (!applyPercentages) return terrainStats
+
         // Apply percentage bonuses in-place without allocating EnumMap/Stats unless bonuses exist
-        val pctImprovement = tile.getUnpillagedTileImprovement()
-        val pctRoad = tile.getUnpillagedRoadImprovement()
         @LocalState var terrainPct: Stats? = null
         @LocalState var improvementPct: Stats? = null
         @LocalState var roadPct: Stats? = null
-
-        val addPct: (String, Stat, Float) -> Unit = { filter, stat, amount ->
-            if (pctImprovement != null && pctImprovement.matchesFilter(filter, gameContext)) {
-                @LocalState val target = improvementPct ?: Stats()
-                improvementPct = target
-                target.add(stat, amount)
-            } else if (tile.matchesFilter(filter, observingCiv)) {
-                @LocalState val target = terrainPct ?: Stats()
-                terrainPct = target
-                target.add(stat, amount)
-            } else if (pctRoad != null && pctRoad.matchesFilter(filter, gameContext)) {
-                @LocalState val target = roadPct ?: Stats()
-                roadPct = target
-                target.add(stat, amount)
-            }
-        }
-
-        if (city != null) {
-            city.forEachMatchingUnique(UniqueType.StatPercentFromObject, gameContext) { unique: Unique ->
-                addPct(unique.params[2], Stat.valueOf(unique.params[1]), unique.params[0].toFloat())
-            }
-            city.forEachMatchingUnique(UniqueType.AllStatsPercentFromObject, gameContext) { unique: Unique ->
-                val amount = unique.params[0].toFloat()
-                val filter = unique.params[1]
-                for (stat in Stat.entries) addPct(filter, stat, amount)
-            }
-        } else if (observingCiv != null) {
-            observingCiv.forEachMatchingUnique(UniqueType.StatPercentFromObject, gameContext) { unique: Unique ->
-                addPct(unique.params[2], Stat.valueOf(unique.params[1]), unique.params[0].toFloat())
-            }
-            observingCiv.forEachMatchingUnique(UniqueType.AllStatsPercentFromObject, gameContext) { unique: Unique ->
-                val amount = unique.params[0].toFloat()
-                val filter = unique.params[1]
-                for (stat in Stat.entries) addPct(filter, stat, amount)
+        forEachTilePercentageStat(observingCiv, city, gameContext) { category, stat, amount ->
+            when (category) {
+                TilePercentageCategory.Improvement -> {
+                    @LocalState val target = improvementPct ?: Stats()
+                    improvementPct = target
+                    target.add(stat, amount)
+                }
+                TilePercentageCategory.Terrain -> {
+                    @LocalState val target = terrainPct ?: Stats()
+                    terrainPct = target
+                    target.add(stat, amount)
+                }
+                TilePercentageCategory.Road -> {
+                    @LocalState val target = roadPct ?: Stats()
+                    roadPct = target
+                    target.add(stat, amount)
+                }
             }
         }
 
@@ -184,92 +209,6 @@ class TileStatFunctions(val tile: Tile) {
         if (percent.faith != 0f) target.faith *= percent.faith.toPercent()
     }
 
-    @Readonly
-    private fun addSingleTerrainStats(terrain: Terrain, gameContext: GameContext, @LocalState target: Stats) {
-        target.add(terrain)
-        terrain.forEachMatchingUnique(UniqueType.Stats, gameContext) { unique ->
-            target.add(unique.stats)
-        }
-    }
-
-    @Readonly
-    fun getTileStatsBreakdown(city: City?, observingCiv: Civilization?): List<Pair<String, Stats>> {
-        val gameContext = GameContext(civInfo = observingCiv, city = city, tile = tile)
-        @LocalState val listOfStats = getTerrainStatsBreakdown(gameContext)
-
-        val otherYieldsIgnored = tile.allTerrains.any { it.hasUnique(UniqueType.NullifyYields, gameContext) }
-
-        val improvement = if (otherYieldsIgnored) null // Treat it as if there is no improvement
-            else tile.getUnpillagedTileImprovement()
-        @LocalState val improvementStats = improvement?.cloneStats() ?: Stats.ZERO // If improvement==null, will never be added to
-
-        val road = if (otherYieldsIgnored) null
-            else tile.getUnpillagedRoadImprovement()
-        @LocalState val roadStats = road?.cloneStats() ?: Stats.ZERO
-
-        if (city != null) {
-            val addStats: (Unique) -> Unit = { unique: Unique ->
-                val tileType = unique.params[1]
-                if (improvement != null && improvement.matchesFilter(tileType, gameContext))
-                    improvementStats.add(unique.stats)
-                else if (tile.matchesFilter(tileType, observingCiv))
-                    listOfStats.add("{${unique.sourceObjectName}} ({${unique.getDisplayText()}})" to unique.stats)
-                else if (road != null && road.matchesFilter(tileType, gameContext))
-                    roadStats.add(unique.stats)
-            }
-            city.forEachMatchingUnique(UniqueType.StatsFromTiles, gameContext) { unique: Unique ->
-                if (city.matchesFilter(unique.params[2])) addStats(unique)
-            }
-            city.forEachMatchingUnique(UniqueType.StatsFromObject, gameContext, addStats)
-            city.forEachMatchingUnique(UniqueType.StatsFromTilesWithout, gameContext) { unique: Unique ->
-                if (city.matchesFilter(unique.params[3]) && !tile.matchesFilter(unique.params[2]))
-                    addStats(unique)
-            }
-        }
-
-        if (tile.isAdjacentToRiver()) {
-            if (riverTerrain == null)
-                listOfStats.add("River" to Stats(gold = 1f))  // Fallback for legacy mods
-            else
-                //TODO this is one approach to get these stats in - supporting only the Stats UniqueType.
-                //     Alternatives: append riverTerrain to allTerrains, or append riverTerrain.uniques to
-                //     the Tile's UniqueObjects/UniqueMap (while copying onl<e> base Stats directly here)
-                listOfStats += getSingleTerrainStats(riverTerrain!!, gameContext)
-        }
-
-        var minimumStats = if (tile.isCityCenter()) Stats.DefaultCityCenterMinimum else Stats.ZERO
-        if (observingCiv != null) {
-            // resource base
-            val resource = tile.tileResource
-            if (observingCiv.canSeeResource(resource)) listOfStats.add(resource.name to resource)
-
-            if (improvement != null)
-                addExtraImprovementStats(improvement, observingCiv, gameContext, improvementStats)
-
-            if (road != null)
-                addExtraImprovementStats(road, observingCiv, gameContext, roadStats)
-
-            if (improvement != null) {
-                val ensureMinUnique = improvement
-                    .getMatchingUniques(UniqueType.EnsureMinimumStats, gameContext)
-                    .firstOrNull()
-                if (ensureMinUnique != null) minimumStats = ensureMinUnique.stats
-            }
-        }
-
-        if (road != null) listOfStats.add(road.name to roadStats)
-        if (improvement != null) listOfStats.add(improvement.name to improvementStats)
-
-        val statsFromMinimum = missingFromMinimum(listOfStats.toStats(), minimumStats)
-        listOfStats.add("Minimum" to statsFromMinimum)
-
-        if (observingCiv != null && observingCiv.goldenAges.isGoldenAge() && listOfStats.toStats().gold != 0f)
-            listOfStats.add("Golden Age" to Stats(gold = 1f))
-
-        // To ensure that the original stats (in uniques, terrains, etc) are not modified in getTileStats, we clone them all
-        return listOfStats.mapNotNull { if (it.second.isEmpty()) null else it.first to it.second.clone() }
-    }
-
     /** Ensures each stat is >= [minimumStats].stat - modifies in place */
     @Readonly
     private fun missingFromMinimum(current: Stats, minimumStats: Stats): Stats {
@@ -282,45 +221,100 @@ class TileStatFunctions(val tile: Tile) {
         return missingStats
     }
 
-    /** Gets stats of a single Terrain, unifying the Stats class a Terrain inherits and the Stats Unique
-     *  @return A Stats reference, must not be mutated
+    @Readonly
+    private fun addSingleTerrainStats(
+        terrain: Terrain,
+        gameContext: GameContext,
+        @LocalState target: Stats?,
+        @LocalState breakdown: ArrayList<Pair<String, Stats>>?
+    ) {
+        target?.add(terrain)
+        if (breakdown != null) breakdown.add(terrain.name to (terrain as Stats))
+        terrain.forEachMatchingUnique(UniqueType.Stats, gameContext) { unique ->
+            target?.add(unique.stats)
+            if (breakdown != null) breakdown.add(terrain.name + ": " + unique.getDisplayText() to unique.stats)
+        }
+    }
+
+    /**
+     * Collects stats from [tile.allTerrains] into [target] and/or [breakdown].
+     * @return `true` if a terrain with [UniqueType.NullifyYields] was encountered.
      */
     @Readonly
-    private fun getSingleTerrainStats(terrain: Terrain, gameContext: GameContext): ArrayList<Pair<String, Stats>> {
-        val list = ArrayList<Pair<String,Stats>>()
-        list.add(terrain.name to (terrain as Stats))
-
-        terrain.forEachMatchingUnique(UniqueType.Stats, gameContext) { unique ->
-            list.add(terrain.name+": "+unique.getDisplayText() to unique.stats)
+    private fun collectTerrainStats(
+        gameContext: GameContext,
+        @LocalState target: Stats?,
+        @LocalState breakdown: ArrayList<Pair<String, Stats>>?
+    ): Boolean {
+        // allTerrains iterates over base, natural wonder, then features
+        for (terrain in tile.allTerrains) {
+            if (terrain.hasUnique(UniqueType.NullifyYields, gameContext)) {
+                target?.clear()
+                if (breakdown != null) breakdown.clear()
+                addSingleTerrainStats(terrain, gameContext, target, breakdown)
+                return true
+            }
+            if (terrain.overrideStats) {
+                target?.clear()
+                if (breakdown != null) breakdown.clear()
+            }
+            addSingleTerrainStats(terrain, gameContext, target, breakdown)
         }
-        return list
+        return false
     }
 
     /** Gets basic stats to start off [getTileStats] or [getTileStartYield], independently mutable result */
     @Readonly
     fun getTerrainStatsBreakdown(gameContext: GameContext = GameContext()): ArrayList<Pair<String, Stats>> {
-        // needs to be marked, because it's a var
-        @LocalState var list = ArrayList<Pair<String, Stats>>()
-
-        // allTerrains iterates over base, natural wonder, then features
-        for (terrain in tile.allTerrains) {
-            val terrainStats = getSingleTerrainStats(terrain, gameContext)
-            when {
-                terrain.hasUnique(UniqueType.NullifyYields, gameContext) ->
-                    return terrainStats
-                terrain.overrideStats ->
-                    list = terrainStats
-                else ->
-                    list += terrainStats
-            }
-        }
+        @LocalState val list = ArrayList<Pair<String, Stats>>()
+        collectTerrainStats(gameContext, target = null, breakdown = list)
         return list
     }
-    
-    enum class TilePercentageCategory{
+
+    enum class TilePercentageCategory {
         Terrain,
         Improvement,
         Road
+    }
+
+    @Readonly
+    private fun forEachTilePercentageStat(
+        observingCiv: Civilization?,
+        city: City?,
+        gameContext: GameContext,
+        op: (TilePercentageCategory, Stat, Float) -> Unit
+    ) {
+        val improvement = tile.getUnpillagedTileImprovement()
+        val road = tile.getUnpillagedRoadImprovement()
+
+        fun dispatch(filter: String, stat: Stat, amount: Float) {
+            if (improvement != null && improvement.matchesFilter(filter, gameContext))
+                op(TilePercentageCategory.Improvement, stat, amount)
+            else if (tile.matchesFilter(filter, observingCiv))
+                op(TilePercentageCategory.Terrain, stat, amount)
+            else if (road != null && road.matchesFilter(filter, gameContext))
+                op(TilePercentageCategory.Road, stat, amount)
+        }
+
+        if (city != null) {
+            city.forEachMatchingUnique(UniqueType.StatPercentFromObject, gameContext) { unique: Unique ->
+                dispatch(unique.params[2], Stat.valueOf(unique.params[1]), unique.params[0].toFloat())
+            }
+            city.forEachMatchingUnique(UniqueType.AllStatsPercentFromObject, gameContext) { unique: Unique ->
+                val amount = unique.params[0].toFloat()
+                val filter = unique.params[1]
+                for (stat in Stat.entries) dispatch(filter, stat, amount)
+            }
+        } else if (observingCiv != null) {
+            observingCiv.forEachMatchingUnique(UniqueType.StatPercentFromObject, gameContext) { unique: Unique ->
+                dispatch(unique.params[2], Stat.valueOf(unique.params[1]), unique.params[0].toFloat())
+            }
+            observingCiv.forEachMatchingUnique(UniqueType.AllStatsPercentFromObject, gameContext) { unique: Unique ->
+                val amount = unique.params[0].toFloat()
+                val filter = unique.params[1]
+                for (stat in Stat.entries) dispatch(filter, stat, amount)
+            }
+        }
     }
 
     // Only gets the tile percentage bonus, not the improvement percentage bonus
@@ -328,44 +322,19 @@ class TileStatFunctions(val tile: Tile) {
     @Readonly
     fun getTilePercentageStats(observingCiv: Civilization?, city: City?): EnumMap<TilePercentageCategory, Stats>
     = timeThis("TileStatFunctions.getTilePercentageStats") {
-        val terrainStats = Stats()
+        @LocalState val terrainStats = Stats()
+        @LocalState val improvementStats = Stats()
+        @LocalState val roadStats = Stats()
         val gameContext = GameContext(civInfo = observingCiv, city = city, tile = tile)
 
-        val improvement = tile.getUnpillagedTileImprovement()
-        val improvementStats = Stats()
-
-        val road = tile.getUnpillagedRoadImprovement()
-        val roadStats = Stats()
-
-        fun addStats(filter: String, stat: Stat, amount: Float) {
-            if (improvement != null && improvement.matchesFilter(filter, gameContext))
-                improvementStats.add(stat, amount)
-            else if (tile.matchesFilter(filter, observingCiv))
-                terrainStats.add(stat, amount)
-            else if (road != null && road.matchesFilter(filter, gameContext))
-                roadStats.add(stat, amount)
-        }
-
-        if (city != null) {
-            city.forEachMatchingUnique(UniqueType.StatPercentFromObject, gameContext) { unique: Unique ->
-                addStats(unique.params[2], Stat.valueOf(unique.params[1]), unique.params[0].toFloat())
-            }
-            city.forEachMatchingUnique(UniqueType.AllStatsPercentFromObject, gameContext) { unique: Unique ->
-                for (stat in Stat.entries)
-                    addStats(unique.params[1], stat, unique.params[0].toFloat())
-            }
-
-        } else if (observingCiv != null) {
-            observingCiv.forEachMatchingUnique(UniqueType.StatPercentFromObject, gameContext) { unique: Unique ->
-                addStats(unique.params[2], Stat.valueOf(unique.params[1]), unique.params[0].toFloat())
-            }
-
-            observingCiv.forEachMatchingUnique(UniqueType.AllStatsPercentFromObject, gameContext) { unique: Unique ->
-                for (stat in Stat.entries)
-                    addStats(unique.params[1], stat, unique.params[0].toFloat())
+        forEachTilePercentageStat(observingCiv, city, gameContext) { category, stat, amount ->
+            when (category) {
+                TilePercentageCategory.Terrain -> terrainStats.add(stat, amount)
+                TilePercentageCategory.Improvement -> improvementStats.add(stat, amount)
+                TilePercentageCategory.Road -> roadStats.add(stat, amount)
             }
         }
-        
+
         val enumMap = EnumMap<TilePercentageCategory, Stats>(TilePercentageCategory::class.java)
         enumMap[TilePercentageCategory.Terrain] = terrainStats
         enumMap[TilePercentageCategory.Improvement] = improvementStats
@@ -398,12 +367,13 @@ class TileStatFunctions(val tile: Tile) {
         return sum
     }
 
-    private fun getTileStartYield(minimumStats: Stats) =
-        getTerrainStatsBreakdown().toStats().run {
-            if (tile.tileResource != null) add(tile.tileResource!!)
-            add(missingFromMinimum(this, minimumStats))
-            food + production + gold
-        }
+    private fun getTileStartYield(minimumStats: Stats): Float {
+        val stats = Stats()
+        collectTerrainStats(GameContext(), target = stats, breakdown = null)
+        if (tile.tileResource != null) stats.add(tile.tileResource!!)
+        stats.add(missingFromMinimum(stats, minimumStats))
+        return stats.food + stats.production + stats.gold
+    }
 
     /** Returns the extra stats that we would get if we switched to this improvement
      * Can be negative if we're switching to a worse improvement */
