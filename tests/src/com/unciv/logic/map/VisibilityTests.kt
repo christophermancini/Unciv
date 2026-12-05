@@ -4,6 +4,7 @@ package com.unciv.logic.map
 import com.unciv.Constants
 import com.unciv.testing.BaseTestRunner
 import com.unciv.testing.TestGame
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -20,6 +21,33 @@ class VisibilityTests {
         testGame.makeHexagonalMap(5)
     }
 //
+
+    @Test
+    fun oneClearApproachIsEnoughToSeePastAnObstacle() {
+        val source = testGame.setTileTerrain(HexCoord.Zero, Constants.grassland)
+        testGame.setTileTerrain(HexCoord(1, 0), Constants.mountain)
+        testGame.setTileTerrain(HexCoord(1, 1), Constants.grassland)
+        val target = testGame.setTileTerrain(HexCoord(2, 1), Constants.grassland)
+
+        for (attack in listOf(false, true)) {
+            val visible = testGame.tileMap.getViewableTiles(source.position, 2, forAttack = attack)
+            assertTrue(target in visible)
+            assertEquals(!attack, source in visible)
+        }
+    }
+
+    @Test
+    fun attackSightCrossesTheWrappedMapEdge() {
+        testGame.makeRectangularMap(8, 8)
+        val map = testGame.tileMap
+        map.mapParameters.shape = MapShape.rectangular
+        map.mapParameters.worldWrap = true
+        val source = HexMath.getTileCoordsFromColumnRow(3, 0)
+        val target = map[HexMath.getTileCoordsFromColumnRow(-3, 0)]
+
+        assertFalse(target in map.getViewableTiles(source, 1, forAttack = true))
+        assertTrue(target in map.getViewableTiles(source, 2, forAttack = true))
+    }
 
     @Test
     fun canSeeNearbyForest() {

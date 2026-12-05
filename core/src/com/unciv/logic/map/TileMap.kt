@@ -483,58 +483,38 @@ class TileMap(initialCapacity: Int = 10) : IsPartOfGameInfoSerialization {
             vectorUnwrappedLeft
     }
 
-    data class ViewableTile(val tile: Tile, val maxHeightSeenToTile: Int, val isVisible: Boolean, val isAttackable: Boolean)
-
     /** @return List of tiles visible from location [position] for a unit with sight range [sightDistance] */
     @Readonly
     fun getViewableTiles(position: HexCoord, sightDistance: Int, forAttack: Boolean = false): List<Tile> {
-        val aUnitHeight = get(position).unitHeight
-        val viewableTiles = mutableListOf(ViewableTile(
-            get(position),
-            aUnitHeight,
-            isVisible = true,
-            isAttackable = false
-        ))
+        val origin = get(position)
+        val observerHeight = origin.unitHeight
+        val visible = ArrayList<Tile>()
+        if (!forAttack) visible.add(origin)
 
-        for (i in 1..sightDistance+1) { // in each layer,
-            // This is so we don't use tiles in the same distance to "see over",
-            // that is to say, the "viewableTiles.contains(it) check will return false for neighbors from the same distance
-            val tilesToAddInDistanceI = ArrayList<ViewableTile>()
-
-            forEachTileAtDistance(position, i) { cTile -> // for each tile in that layer,
-                val cTileHeight = cTile.tileHeight
-
-                // For the sightdistance+1 layer - that's "one out of sight" - it's only visible if it's higher than the current tile
-                if (i == sightDistance + 1 && (cTileHeight <= aUnitHeight || forAttack))
+        val heights = hashMapOf(origin to observerHeight)
+        val ringHeights = HashMap<Tile, Int>()
+        val lastRing = if (forAttack) sightDistance else sightDistance + 1
+        for (distance in 1..lastRing) {
+            forEachTileAtDistance(position, distance) { tile ->
+                val terrainHeight = tile.tileHeight
+                if (distance > sightDistance && terrainHeight <= observerHeight)
                     return@forEachTileAtDistance
 
-                /*
-            Okay so, if we're looking at a tile from height a to one with height c with a MAXIMUM HEIGHT of b in the middle,
-            we have several scenarios:
-            1. a>=b - I can see everything, b does not hide c (equals is 'flat plain' or 'string of hills' or 'hill viewing over forests')
-            3. a<b
-                3.1 b>=c - b hides c (hills hide other hills, forests, etc)
-                3.2 b<c - c is tall enough I can see it over b (hill+forest, mountain)
+                // Only completed rings can provide a line of sight into this ring.
+                val obstruction = if (distance == 1) observerHeight else
+                    tile.neighbors.minOf { heights[it] ?: Int.MAX_VALUE }
+                val targetHeight = if (forAttack) tile.unitHeight else terrainHeight
+                if (observerHeight >= obstruction || targetHeight > obstruction) visible.add(tile)
 
-            This can all be summed up as "I can see c if a=>b || c>b"
-            */
-                val bMinimumHighestSeenTerrainSoFar = viewableTiles
-                    .filter { it.tile.aerialDistanceTo(cTile) == 1 }
-                    .minOf { it.maxHeightSeenToTile }
-
-                tilesToAddInDistanceI.add(ViewableTile(
-                    cTile,
-                    max(cTileHeight, bMinimumHighestSeenTerrainSoFar),
-                    aUnitHeight >= bMinimumHighestSeenTerrainSoFar || cTileHeight > bMinimumHighestSeenTerrainSoFar,
-                    aUnitHeight >= bMinimumHighestSeenTerrainSoFar || cTile.unitHeight > bMinimumHighestSeenTerrainSoFar,
-                ))
+                if (distance < lastRing) {
+                    // Wrapped rings can revisit a tile. Keep the least obstructed approach.
+                    ringHeights[tile] = minOf(heights[tile] ?: Int.MAX_VALUE, max(terrainHeight, obstruction))
+                }
             }
-            viewableTiles.addAll(tilesToAddInDistanceI)
+            heights.putAll(ringHeights)
+            ringHeights.clear()
         }
-
-        if (forAttack) return viewableTiles.filter { it.isAttackable }.map { it.tile }
-
-        return viewableTiles.filter { it.isVisible }.map { it.tile }
+        return visible
     }
 
     /** Build a list of incompatibilities of a map with a ruleset for the new game loader
