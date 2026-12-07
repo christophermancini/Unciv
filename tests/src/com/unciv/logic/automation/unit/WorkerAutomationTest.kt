@@ -473,5 +473,76 @@ internal class WorkerAutomationTest {
         assertEquals(-1, markedTile.turnsToImprovement)
     }
 
+    @Test
+    fun `idle worker travels to help another city that already has a worker when multiple tiles need work`() {
+        civInfo.tech.techsResearched.add(testGame.ruleset.tileImprovements["Farm"]!!.techRequired!!)
+        for (tile in testGame.tileMap.values) {
+            tile.baseTerrain = Constants.grassland
+            tile.setTerrainTransients()
+            tile.setExplored(civInfo, true)
+        }
+
+        val developedCity = testGame.addCity(civInfo, testGame.tileMap[-4, 0])
+        for (tile in developedCity.getTiles()) {
+            if (!tile.isCityCenter()) tile.setImprovementBasic("Farm")
+        }
+
+        val undevelopedCity = testGame.addCity(civInfo, testGame.tileMap[4, 0])
+        // Already has 1 worker, but has 6 unimproved tiles around it
+        testGame.addUnit("Worker", civInfo, undevelopedCity.getCenterTile())
+
+        val idleWorkerStart = developedCity.getCenterTile()
+        val idleWorker = testGame.addUnit("Worker", civInfo, idleWorkerStart)
+        idleWorker.currentMovement = 2f
+
+        workerAutomation.automateWorkerAction(
+            GameView(civInfo.gameInfo, civInfo).getMapUnitView(idleWorker),
+            hashSetOf(),
+            AutomationCache()
+        )
+
+        assertTrue(
+            "Idle worker in developed city should travel toward undeveloped city instead of staying idle, stayed at ${idleWorker.getTile().position}",
+            idleWorker.getTile().aerialDistanceTo(undevelopedCity.getCenterTile()) < idleWorkerStart.aerialDistanceTo(undevelopedCity.getCenterTile())
+        )
+    }
+
+    @Test
+    fun `idle worker travels to unimproved tile beyond 3 tiles inside its own city`() {
+        civInfo.tech.techsResearched.add(testGame.ruleset.tileImprovements["Farm"]!!.techRequired!!)
+        for (tile in testGame.tileMap.values) {
+            tile.baseTerrain = Constants.grassland
+            tile.setTerrainTransients()
+            tile.setExplored(civInfo, true)
+        }
+
+        val city = testGame.addCity(civInfo, testGame.tileMap[0, 0])
+        civInfo.addGold(100000)
+        city.getCenterTile().forEachTileInDistanceRange(2..3) { tile ->
+            city.expansion.buyTile(tile)
+        }
+        for (tile in city.getTiles()) {
+            if (!tile.isCityCenter()) tile.setImprovementBasic("Farm")
+        }
+
+        // Leave one tile on the opposite edge (distance 6 from worker at [-3, 0]) unimproved
+        val distantTile = testGame.tileMap[3, 0]
+        distantTile.removeImprovement()
+
+        val workerStart = testGame.tileMap[-3, 0]
+        val worker = testGame.addUnit("Worker", civInfo, workerStart)
+        worker.currentMovement = 2f
+
+        workerAutomation.automateWorkerAction(
+            GameView(civInfo.gameInfo, civInfo).getMapUnitView(worker),
+            hashSetOf(),
+            AutomationCache()
+        )
+
+        assertTrue(
+            "Idle worker should travel toward distant unimproved tile in its own city, stayed at ${worker.getTile().position}",
+            worker.getTile().aerialDistanceTo(distantTile) < workerStart.aerialDistanceTo(distantTile)
+        )
+    }
 
 }
